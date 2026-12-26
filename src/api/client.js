@@ -1,5 +1,25 @@
+const STORAGE_KEY = 'tomato-jwt';
 let tokenPromise = null;
-let cachedToken = null;
+let cachedToken = (() => {
+  try { return localStorage.getItem(STORAGE_KEY) || null; } catch { return null; }
+})();
+
+export function hasStoredToken() {
+  return Boolean(cachedToken);
+}
+
+export function setManualToken(token) {
+  const cleaned = String(token || '').trim().replace(/^Bearer\s+/i, '');
+  cachedToken = cleaned || null;
+  try {
+    if (cleaned) localStorage.setItem(STORAGE_KEY, cleaned);
+    else localStorage.removeItem(STORAGE_KEY);
+  } catch { /* ignore storage restrictions */ }
+}
+
+export function clearToken() {
+  setManualToken('');
+}
 
 export async function getAuthToken() {
   if (cachedToken) return cachedToken;
@@ -31,8 +51,13 @@ export async function api(path, options = {}) {
     ...options.headers
   };
   const res = await fetch('/api' + path, { ...options, headers });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error?.message || 'Request failed');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error?.message || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.code = data.error?.code;
+    throw err;
+  }
   return data;
 }
 

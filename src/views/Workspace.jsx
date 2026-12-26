@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Activity, ArrowDownRight, ArrowRight, Bike, Box, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Clock3, Command, FileText, LayoutDashboard, MapPin, Menu, Moon, Navigation, Package, Plus, Radio, Search, Send, Sun, Truck, Users, Utensils, X, Zap } from 'lucide-react';
 import DispatchMap from '../DispatchMap';
-import { api, post, authEventSource } from '../api/client';
+import { api, post, authEventSource, setManualToken, clearToken } from '../api/client';
 
 const fmtTime=t=>new Intl.DateTimeFormat(undefined,{hour:'numeric',minute:'2-digit'}).format(t);
 const statusText=s=>s?.toLowerCase().replaceAll('_',' ').replace(/^./,c=>c.toUpperCase()) || 'Unknown';
@@ -172,24 +172,71 @@ function CustomerTrack({orderId}) {
       </>}
     </div></div>;
 }
+function AuthGate({onUnlock,error}) {
+  const [token,setToken]=useState('');
+  const [health,setHealth]=useState('checking');
+  useEffect(()=>{
+    fetch('/api/health').then(r=>r.ok?setHealth('ok'):setHealth('error')).catch(()=>setHealth('error'));
+  },[]);
+  function submit(e){
+    e.preventDefault();
+    if(!token.trim()) return;
+    setManualToken(token);
+    onUnlock();
+  }
+  return <div className="auth-gate">
+    <section className="panel auth-card">
+      <div className="auth-top">
+        <span className="overline"><span className="overline-line"/> PROTECTED WORKSPACE</span>
+        <span className={'connection '+(health==='ok'?'':'offline')}><i/>{health==='ok'?'API Online':health==='checking'?'Checking API…':'API Unreachable'}</span>
+      </div>
+      <h1>Tomato Dispatch API</h1>
+      <p className="muted">This deployment runs with <code>DEMO_MODE=false</code>, so all workspace endpoints require a valid JWT bearer token.</p>
+      <div className="auth-links">
+        <a className="primary" href="/docs" target="_blank" rel="noreferrer"><FileText size={16}/> Open API Docs (/docs)</a>
+        <a className="secondary" href="/openapi.json" target="_blank" rel="noreferrer">OpenAPI JSON</a>
+        <a className="secondary" href="/api/health" target="_blank" rel="noreferrer">Health Check</a>
+      </div>
+      <div className="auth-divider"><span>OR SIGN IN WITH AN ADMIN JWT</span></div>
+      <form className="modal-form" onSubmit={submit}>
+        <label>Bearer token
+          <input value={token} onChange={e=>setToken(e.target.value)} placeholder="Paste an admin JWT token…" autoComplete="off"/>
+        </label>
+        {error&&<p className="form-error">{error}</p>}
+        <button className="primary" type="submit" disabled={!token.trim()}>Unlock dashboard <ArrowRight size={16}/></button>
+      </form>
+      <p className="auth-footnote">Automated evaluation tests authenticate via <code>POST /api/eval/actors</code> and sign payment webhooks with <code>X-Signature</code>.</p>
+    </section>
+  </div>;
+}
 function App() {
   const validPage=()=>navItems.some(n=>n[0]===location.hash.slice(1))?location.hash.slice(1):'overview';
-  const [page,setPage]=useState(validPage),[theme,setTheme]=useState(()=>localStorage.getItem('tomato-theme')||'light'),[data,setData]=useState(null),[error,setError]=useState(''),[connected,setConnected]=useState(false),[menu,setMenu]=useState(false),[modal,setModal]=useState(null),[search,setSearch]=useState('');
-  const refresh=useCallback(()=>api('/overview').then(d=>{setData(d);setError('');}).catch(e=>setError(e.message)),[]);
+  const [page,setPage]=useState(validPage),[theme,setTheme]=useState(()=>localStorage.getItem('tomato-theme')||'light'),[data,setData]=useState(null),[error,setError]=useState(''),[authError,setAuthError]=useState(''),[authRequired,setAuthRequired]=useState(false),[connected,setConnected]=useState(false),[menu,setMenu]=useState(false),[modal,setModal]=useState(null),[search,setSearch]=useState('');
+  const refresh=useCallback((fromUnlock=false)=>api('/overview').then(d=>{setData(d);setError('');setAuthError('');setAuthRequired(false);}).catch(e=>{
+    if(e.status===401||e.status===403){
+      if(e.status===401) clearToken();
+      setAuthRequired(true);
+      setData(null);
+      setError('');
+      setAuthError(fromUnlock?(e.message||'Invalid or unauthorized token'):'');
+      setConnected(false);
+    } else setError(e.message);
+  }),[]);
   useEffect(()=>{
+    if(authRequired) return;
     let liveFlag=true, timer, stream=null;
-    refresh();
+    refresh(false);
     authEventSource('/live').then(es=>{
       if(!liveFlag){es.close();return;}
       stream=es;
       stream.onopen=()=>liveFlag&&setConnected(true);
       stream.onerror=()=>liveFlag&&setConnected(false);
-      const update=()=>{clearTimeout(timer);timer=setTimeout(refresh,350);};
+      const update=()=>{clearTimeout(timer);timer=setTimeout(()=>refresh(false),350);};
       stream.addEventListener('update',update);
     });
-    const poll=setInterval(refresh,15000);
+    const poll=setInterval(()=>refresh(false),15000);
     return()=>{liveFlag=false;stream?.close();clearInterval(poll);clearTimeout(timer);};
-  },[refresh]);
+  },[refresh,authRequired]);
   useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem('tomato-theme',theme);},[theme]);
   useEffect(()=>{const hash=()=>{setPage(validPage());setMenu(false);};const key=e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.querySelector('.search-box input')?.focus();}};window.addEventListener('hashchange',hash);window.addEventListener('keydown',key);return()=>{window.removeEventListener('hashchange',hash);window.removeEventListener('keydown',key);};},[]);
   function navigate(p){location.hash=p;setPage(p);window.scrollTo(0,0);}
@@ -197,8 +244,8 @@ function App() {
   const close=()=>setModal(null),onOrder=id=>setModal({type:'order',id}),onRider=rider=>setModal({type:'rider',rider});
   return <div className="app-shell"><Sidebar page={page} navigate={navigate} open={menu} setOpen={setMenu}/>
     <div className="main-shell"><Topbar page={page} theme={theme} toggleTheme={()=>setTheme(t=>t==='light'?'dark':'light')} openMenu={()=>setMenu(true)} search={search} setSearch={setSearch} searchSubmit={searchSubmit} connected={connected}/>
-      <main className="content">{error&&<div className="error-banner">{error} <button onClick={refresh}>Retry</button></div>}
-        {!data?<p className="empty">Loading workspace…</p>:<>
+      <main className="content">{error&&<div className="error-banner">{error} <button onClick={()=>refresh(false)}>Retry</button></div>}
+        {authRequired?<AuthGate onUnlock={()=>refresh(true)} error={authError}/>:!data?<p className="empty">Loading workspace…</p>:<>
           {page==='overview'&&<Overview data={data} onOrder={onOrder} onRider={onRider} navigate={navigate} create={()=>setModal({type:'create'})}/>}
           {page==='orders'&&<OrdersPage onOrder={onOrder} create={()=>setModal({type:'create'})} search={search} setSearch={setSearch}/>}
           {page==='riders'&&<RidersPage riders={data.riders} onRider={onRider} add={()=>setModal({type:'addRider'})}/>}
